@@ -723,23 +723,33 @@ class RecipeService:
 
         Strategy:
           1. Exact name match (case insensitive).
-          2. Category match — pick the first item in that category.
+          2. Category match — pick the most urgent item in that category.
         """
         name = (ing.get("name") or "").lower()
         if name and name in have_index["by_name"]:
             return have_index["by_name"][name]
         cat = (ing.get("category") or "").lower()
         if cat and have_index["by_category"].get(cat):
-            return have_index["by_category"][cat][0]
+            candidates = sorted(
+                have_index["by_category"][cat],
+                key=lambda e: e["priority_score"],
+                reverse=True,
+            )
+            return candidates[0]
         return None
 
     def _find_inventory_match(self, ing: RecipeIngredient, have_index: dict) -> dict | None:
         name = (ing.name or "").lower()
         if name in have_index["by_name"]:
             return have_index["by_name"][name]
-        for entry in have_index["by_name"].values():
-            if name and name in entry["product"].name.lower():
-                return entry
+        candidates = [
+            entry
+            for entry in have_index["by_name"].values()
+            if name and name in entry["product"].name.lower()
+        ]
+        if candidates:
+            candidates.sort(key=lambda e: e["priority_score"], reverse=True)
+            return candidates[0]
         return None
 
     def _build_recipe(

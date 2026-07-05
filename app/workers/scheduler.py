@@ -4,6 +4,7 @@ Background scheduler for periodic tasks.
 Currently runs:
   - alert_service.scan_and_generate() every `SCAN_INTERVAL_MINUTES` minutes
   - token_blacklist cleanup every hour (RF-AUT-004 hygiene)
+  - inventory priority_score recalculation daily at midnight
 
 The scheduler is started in app.main:start_scheduler() during the FastAPI
 lifespan event and shut down cleanly on app shutdown.
@@ -17,11 +18,13 @@ import os
 from contextlib import suppress
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from app.core.database import SessionLocal
 from app.core.security import cleanup_revoked_tokens
 from app.services.alert_service import AlertService
+from app.services.inventory_service import InventoryService
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +45,20 @@ def _run_scan() -> None:
         )
     except Exception:
         logger.exception("scheduler: scan_and_generate failed")
+    finally:
+        db.close()
+
+
+def _run_priority_recalc() -> None:
+    """Recalculate and persist priority_score for all active items."""
+    db = SessionLocal()
+    try:
+        service = InventoryService(db)
+        updated = service.recalculate_all_priorities()
+        if updated:
+            logger.info("scheduler: recalculated priority_score for %s items", updated)
+    except Exception:
+        logger.exception("scheduler: priority recalculation failed")
     finally:
         db.close()
 
@@ -87,10 +104,19 @@ def start_scheduler() -> BackgroundScheduler | None:
         max_instances=1,
         coalesce=True,
     )
+    scheduler.add_job(
+        _run_priority_recalc,
+        trigger=CronTrigger(hour=0, minute=0),
+        id="priority_recalc",
+        name="Recalculate priority_score for all inventory items",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.start()
     _scheduler = scheduler
     logger.info(
-        "scheduler: started, alert scan every %s min + token cleanup hourly",
+        "scheduler: started, alert scan every %s min + token cleanup hourly + priority recalc daily",
         SCAN_INTERVAL_MINUTES,
     )
     return scheduler

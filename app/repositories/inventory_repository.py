@@ -1,6 +1,13 @@
+from sqlalchemy import nullslast
 from sqlalchemy.orm import Session
 
 from app.models import InventoryItem, Product
+
+SORTABLE_COLUMNS = {
+    "priority_score": InventoryItem.priority_score,
+    "expiry_date": InventoryItem.expiry_date,
+    "created_at": InventoryItem.created_at,
+}
 
 
 class InventoryRepository:
@@ -12,6 +19,8 @@ class InventoryRepository:
         household_id: str,
         zone_id: str | None = None,
         status: str | None = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[InventoryItem], int]:
@@ -22,8 +31,10 @@ class InventoryRepository:
             q = q.filter(InventoryItem.status == status)
 
         total = q.count()
+        sort_col = SORTABLE_COLUMNS.get(sort_by, InventoryItem.created_at)
+        order_fn = sort_col.desc if sort_order == "desc" else sort_col.asc
         items = (
-            q.order_by(InventoryItem.created_at.desc())
+            q.order_by(nullslast(order_fn()))
             .limit(limit)
             .offset(offset)
             .all()
