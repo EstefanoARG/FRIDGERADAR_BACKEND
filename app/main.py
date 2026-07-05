@@ -21,6 +21,18 @@ async def lifespan(app: FastAPI):
     stop_scheduler()
 
 
+import socket
+
+_local_ip = socket.gethostbyname(socket.gethostname())
+print("=" * 50)
+print(f"  {settings.app_name}")
+print("=" * 50)
+print(f"  Local:    http://localhost:8000")
+if _local_ip and not _local_ip.startswith("127."):
+    print(f"  Red:      http://{_local_ip}:8000")
+print(f"  Docs:     http://localhost:8000/docs")
+print("=" * 50)
+
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",

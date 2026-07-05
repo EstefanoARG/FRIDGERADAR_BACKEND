@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.models import InventoryItem as InventoryItemModel
 from app.repositories.inventory_repository import InventoryRepository
 from app.repositories.household_repository import HouseholdRepository
 from app.repositories.zone_repository import ZoneRepository
@@ -33,12 +34,16 @@ class InventoryService:
         limit: int,
         offset: int,
         current_user: dict,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
     ) -> InventoryListResponse:
         self._check_membership(household_id, current_user["id"])
         items, total = self.repo.list_paginated(
             household_id=household_id,
             zone_id=zone_id,
             status=status,
+            sort_by=sort_by,
+            sort_order=sort_order,
             limit=limit,
             offset=offset,
         )
@@ -98,6 +103,8 @@ class InventoryService:
             status="active",
         )
 
+        self._persist_priority(item)
+
         self.activity_service.log(
             household_id=household_id,
             actor_user_id=current_user["id"],
@@ -134,6 +141,8 @@ class InventoryService:
             for k in before
             if self._changeable(before[k]) != self._changeable(after[k])
         }
+        self._persist_priority(item)
+
         if changes:
             self.activity_service.log(
                 household_id=str(item.household_id),
@@ -167,6 +176,8 @@ class InventoryService:
             remaining = new_qty
         self.repo.update(item)
 
+        self._persist_priority(item)
+
         self.activity_service.log(
             household_id=str(item.household_id),
             actor_user_id=current_user["id"],
@@ -190,6 +201,8 @@ class InventoryService:
         item.status = "discarded"
         self.repo.update(item)
 
+        self._persist_priority(item)
+
         self.activity_service.log(
             household_id=str(item.household_id),
             actor_user_id=current_user["id"],
@@ -212,6 +225,8 @@ class InventoryService:
         item.status = "active"
         self.repo.update(item)
 
+        self._persist_priority(item)
+
         self.activity_service.log(
             household_id=str(item.household_id),
             actor_user_id=current_user["id"],
@@ -226,6 +241,22 @@ class InventoryService:
         )
 
         return self._to_response(item)
+
+    def recalculate_all_priorities(self, household_id: str | None = None) -> int:
+        """Recalculate and persist priority_score for all active inventory items.
+
+        If household_id is None, processes all households.
+        Returns the number of items updated.
+        """
+        q = self.repo.db.query(InventoryItemModel).filter(InventoryItemModel.status == "active")
+        if household_id:
+            q = q.filter(InventoryItem.household_id == household_id)
+        items = q.all()
+        updated = 0
+        for item in items:
+            self._persist_priority(item)
+            updated += 1
+        return updated
 
     def _check_membership(self, household_id: str, user_id: str) -> None:
         members = self.household_repo.get_members(household_id)
@@ -250,6 +281,22 @@ class InventoryService:
             return value
         return date.fromisoformat(str(value))
 
+    def _compute_priority(self, item) -> tuple[float, dict, bool, float, float]:
+        product = item.product
+        threshold = resolve_low_stock_threshold(product)
+        quantity = float(item.quantity) if item.quantity is not None else 0.0
+        is_low_stock = quantity < threshold
+        low_stock_priority = compute_low_stock_priority(quantity, threshold) if is_low_stock else 0
+        expiry_info = compute_expiry(item.expiry_date)
+        expiry_priority = float(expiry_info["priority_score"])
+        return threshold, expiry_info, is_low_stock, low_stock_priority, expiry_priority
+
+    def _persist_priority(self, item) -> None:
+        _, _, _, low_stock_priority, expiry_priority = self._compute_priority(item)
+        priority_score = float(max(expiry_priority, low_stock_priority))
+        item.priority_score = priority_score
+        self.repo.db.commit()
+
     def _changeable(self, value):
         if value is None:
             return None
@@ -263,12 +310,8 @@ class InventoryService:
         zone = item.zone
         refrigerator = zone.refrigerator if zone else None
         product = item.product
-        threshold = resolve_low_stock_threshold(product)
         quantity = float(item.quantity) if item.quantity is not None else 0.0
-        is_low_stock = quantity < threshold
-        low_stock_priority = compute_low_stock_priority(quantity, threshold) if is_low_stock else 0
-        expiry_info = compute_expiry(item.expiry_date)
-        expiry_priority = float(expiry_info["priority_score"])
+        threshold, expiry_info, is_low_stock, low_stock_priority, expiry_priority = self._compute_priority(item)
         return InventoryResponse(
             id=str(item.id),
             household_id=str(item.household_id),
